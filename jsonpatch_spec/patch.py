@@ -2,8 +2,8 @@
 
 The tests in tests/test_patch_core.py and tests/test_patch_*.py are the
 specification. This branch implements the framework, the "add",
-"remove", "replace" and "test" operations; the other operations raise
-PatchError.
+"remove", "replace", "move" and "test" operations; the other operations
+raise PatchError.
 """
 import copy
 
@@ -65,6 +65,24 @@ def apply_patch(document, patch):
                 raise PatchError(
                     "A 'test' operation must have a 'value' member")
             _test(holder[0], path, operation["value"])
+        elif op == "move":
+            if "from" not in operation:
+                raise PatchError(
+                    "A 'move' operation must have a 'from' member")
+            from_path = operation["from"]
+            if not isinstance(from_path, str):
+                raise PatchError(
+                    "A 'move' operation must have a string 'from'")
+            # RFC 6902 Section 4.4: logically a "remove" at "from"
+            # followed by an "add" at "path", on the working copy. The
+            # value is read first so a nonexistent "from" fails before
+            # anything is removed.
+            value = _get(holder[0], from_path)
+            if from_path == "":
+                holder[0] = None
+            else:
+                _remove(holder[0], from_path)
+            holder[0] = _add(holder[0], value, path)
         else:
             raise PatchError(f"Unsupported operation {op!r} in this branch")
     return holder[0]
@@ -187,6 +205,18 @@ def _json_equal(a, b):
         return (len(a) == len(b)
                 and all(_json_equal(x, y) for x, y in zip(a, b)))
     return False
+
+
+def _get(document, path):
+    """Return the value at *path* in *document*, or raise PatchError.
+
+    Used by "move" to read the value before removing it; a path that does
+    not exist raises PatchError and leaves the document unchanged.
+    """
+    try:
+        return Pointer(path).resolve(document)
+    except PointerError as exc:
+        raise PatchError(f"No value at {path!r}: {exc}") from exc
 
 
 def _replace(container, value, path):
