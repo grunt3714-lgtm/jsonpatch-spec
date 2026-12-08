@@ -49,12 +49,12 @@ def apply_patch(document, patch):
                 # Removing the root replaces the document with null.
                 holder[0] = None
             else:
-                _remove(result, path)
+                _remove(holder[0], path)
         elif op == "test":
             if "value" not in operation:
                 raise PatchError(
                     "A 'test' operation must have a 'value' member")
-            _test(result, path, operation["value"])
+            _test(holder[0], path, operation["value"])
         else:
             raise PatchError(f"Unsupported operation {op!r} in this branch")
     return holder[0]
