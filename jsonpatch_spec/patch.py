@@ -2,7 +2,8 @@
 
 The tests in tests/test_patch_core.py and tests/test_patch_*.py are the
 specification. This branch implements the framework, the "add",
-"remove" and "test" operations; the other operations raise PatchError.
+"remove", "replace" and "test" operations; the other operations raise
+PatchError.
 """
 import copy
 
@@ -50,6 +51,15 @@ def apply_patch(document, patch):
                 holder[0] = None
             else:
                 _remove(holder[0], path)
+        elif op == "replace":
+            if "value" not in operation:
+                raise PatchError(
+                    "A 'replace' operation must have a 'value' member")
+            if path == "":
+                # Replacing the root replaces the whole document.
+                holder[0] = operation["value"]
+            else:
+                _replace(holder[0], operation["value"], path)
         elif op == "test":
             if "value" not in operation:
                 raise PatchError(
@@ -177,6 +187,41 @@ def _json_equal(a, b):
         return (len(a) == len(b)
                 and all(_json_equal(x, y) for x, y in zip(a, b)))
     return False
+
+
+def _replace(container, value, path):
+    """RFC 6902 Section 4.3: replace the value at *path* with *value*.
+
+    *container* is the working document; *path* is non-empty (the root
+    case is handled by the caller). The target must already exist: a
+    nonexistent member, a missing parent, an out-of-range or malformed
+    array index, or a scalar along the way raises PatchError. Replacing
+    never changes the structure of the document, only the value at the
+    referenced location.
+    """
+    try:
+        tokens = Pointer(path).tokens
+    except PointerError as exc:
+        raise PatchError(f"Invalid path {path!r}: {exc}") from exc
+    parent_tokens, last_token = tokens[:-1], tokens[-1]
+    parent = container
+    for token in parent_tokens:
+        parent = _child(parent, token, path)
+    if isinstance(parent, dict):
+        if last_token not in parent:
+            raise PatchError(
+                f"No member {last_token!r} to replace at {path!r}")
+        parent[last_token] = value
+    elif isinstance(parent, list):
+        try:
+            index = Pointer._array_index(last_token, len(parent))
+        except PointerError as exc:
+            raise PatchError(
+                f"Cannot replace at {path!r}: {exc}") from exc
+        parent[index] = value
+    else:
+        raise PatchError(
+            f"Cannot replace within a scalar value at {path!r}")
 
 
 def _remove(document, path):
