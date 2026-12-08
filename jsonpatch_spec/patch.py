@@ -2,8 +2,8 @@
 
 The tests in tests/test_patch_core.py and tests/test_patch_*.py are the
 specification. This branch implements the framework, the "add",
-"remove", "replace", "move" and "test" operations; the other operations
-raise PatchError.
+"remove", "replace", "move", "copy" and "test" operations; the other
+operations raise PatchError.
 """
 import copy
 
@@ -60,6 +60,19 @@ def apply_patch(document, patch):
                 holder[0] = operation["value"]
             else:
                 _replace(holder[0], operation["value"], path)
+        elif op == "copy":
+            if "from" not in operation:
+                raise PatchError(
+                    "A 'copy' operation must have a 'from' member")
+            from_path = operation["from"]
+            if not isinstance(from_path, str):
+                raise PatchError(
+                    "The 'from' member of a 'copy' must be a string")
+            # RFC 6902 Section 4.5: the value at "from" is copied (deep
+            # copy) and added at "path". A nonexistent "from" or a failing
+            # add raises PatchError; the original document is untouched.
+            value = copy.deepcopy(_get(holder[0], from_path))
+            holder[0] = _add(holder[0], value, path)
         elif op == "test":
             if "value" not in operation:
                 raise PatchError(
