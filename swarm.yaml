@@ -1,7 +1,7 @@
 version: 1
 name: jsonpatch-spec
 title: "RFC 6901/6902/7396 implementation in pure Python"
-summary: "Pure-Python library (stdlib only) implementing JSON Pointer (RFC 6901), JSON Patch (RFC 6902), and JSON Merge Patch (RFC 7396), plus a CLI tool to apply patches. Tests are written from the RFC text."
+summary: "Pure-Python library (stdlib only) implementing JSON Pointer (RFC 6901), JSON Patch (RFC 6902), and JSON Merge Patch (RFC 7396), plus a CLI tool to apply patches. Tests are written from the RFC text; each JSON Patch operation is its own task."
 tags: [specification, python, json, rfc, standard-library]
 license: MIT
 
@@ -13,7 +13,7 @@ acceptance:
       what: "All JSON Pointer tests derived from RFC 6901 pass, covering parsing, evaluation, escaping, and error cases."
       checks: [pointer-tests]
     - id: patch-conformance
-      what: "All JSON Patch tests derived from RFC 6902 pass, covering all six operations (add, remove, replace, move, copy, test) and the Appendix A error cases that must fail without modifying the document."
+      what: "All JSON Patch tests derived from RFC 6902 pass, covering all six operations (add, remove, replace, move, copy, test), the patch document structure, and the Appendix A error cases that must fail without modifying the document."
       checks: [patch-tests]
     - id: merge-patch-conformance
       what: "All JSON Merge Patch tests derived from RFC 7396 pass, covering recursive merging, null removal, and type replacement."
@@ -25,8 +25,8 @@ acceptance:
       what: "All conformance tests pass together in a single run."
       checks: [all-tests]
     - id: stdlib-only
-      what: "The library uses only Python standard library modules with no external dependencies."
-      unverified: "No automated check can verify that no third-party imports are used without a full dependency analysis tool."
+      what: "The library, the CLI, the check scripts and the tests import nothing outside the Python standard library."
+      checks: [stdlib-only]
   out_of_scope:
     - "YAML support"
     - "JSON Schema validation"
@@ -37,40 +37,100 @@ environment:
   image: "python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
   description: "Python 3.12 slim image with standard library only"
 
+# Which checks a pull request must pass: stdlib-only is required on EVERY
+# pull request and already passes on the repository as posted. Every
+# conformance check is required: false at the top level; each task names
+# the checks its own pull request must pass under `checks:`.
 checks:
-  - id: pointer-tests
+  - id: stdlib-only
     kind: test-suite
     required: true
+    output: tap
+    command: "python scripts/run_tap.py tests.test_stdlib"
+    description: "No file in the repository imports anything outside the Python standard library"
+
+  - id: pointer-tests
+    kind: test-suite
+    required: false
     output: tap
     command: "python scripts/run_tap.py tests.test_pointer"
     description: "RFC 6901 JSON Pointer conformance tests"
 
   - id: patch-tests
     kind: test-suite
-    required: true
+    required: false
     output: tap
-    command: "python scripts/run_tap.py tests.test_patch"
-    description: "RFC 6902 JSON Patch conformance tests"
+    command: "python scripts/run_tap.py tests.test_patch_core tests.test_patch_add tests.test_patch_remove tests.test_patch_replace tests.test_patch_move tests.test_patch_copy tests.test_patch_test"
+    description: "All RFC 6902 JSON Patch conformance tests"
+
+  - id: patch-core-tests
+    kind: test-suite
+    required: false
+    output: tap
+    command: "python scripts/run_tap.py tests.test_patch_core"
+    description: "RFC 6902 patch document structure, operation dispatch, ordering, empty patch"
+
+  - id: patch-add-tests
+    kind: test-suite
+    required: false
+    output: tap
+    command: "python scripts/run_tap.py tests.test_patch_add"
+    description: "RFC 6902 Section 4.1 add operation, its Appendix A errors and its Section 5 example"
+
+  - id: patch-remove-tests
+    kind: test-suite
+    required: false
+    output: tap
+    command: "python scripts/run_tap.py tests.test_patch_remove"
+    description: "RFC 6902 Section 4.2 remove operation, its Appendix A errors and its Section 5 example"
+
+  - id: patch-replace-tests
+    kind: test-suite
+    required: false
+    output: tap
+    command: "python scripts/run_tap.py tests.test_patch_replace"
+    description: "RFC 6902 Section 4.3 replace operation, its Appendix A errors and its Section 5 example"
+
+  - id: patch-move-tests
+    kind: test-suite
+    required: false
+    output: tap
+    command: "python scripts/run_tap.py tests.test_patch_move"
+    description: "RFC 6902 Section 4.4 move operation, its Appendix A errors and its Section 5 example"
+
+  - id: patch-copy-tests
+    kind: test-suite
+    required: false
+    output: tap
+    command: "python scripts/run_tap.py tests.test_patch_copy"
+    description: "RFC 6902 Section 4.5 copy operation, its Appendix A errors and its Section 5 example"
+
+  - id: patch-test-tests
+    kind: test-suite
+    required: false
+    output: tap
+    command: "python scripts/run_tap.py tests.test_patch_test"
+    description: "RFC 6902 Section 4.6 test operation, its Appendix A errors and its Section 5 example"
 
   - id: merge-patch-tests
     kind: test-suite
-    required: true
+    required: false
     output: tap
     command: "python scripts/run_tap.py tests.test_merge_patch"
     description: "RFC 7396 JSON Merge Patch conformance tests"
 
   - id: cli-tests
     kind: test-suite
-    required: true
+    required: false
     output: tap
     command: "python scripts/run_tap.py tests.test_cli"
     description: "CLI tool tests"
 
   - id: all-tests
     kind: test-suite
-    required: true
+    required: false
     output: tap
-    command: "python scripts/run_tap.py tests.test_pointer tests.test_patch tests.test_merge_patch tests.test_cli"
+    command: "python scripts/run_tap.py tests.test_stdlib tests.test_pointer tests.test_patch_core tests.test_patch_add tests.test_patch_remove tests.test_patch_replace tests.test_patch_move tests.test_patch_copy tests.test_patch_test tests.test_merge_patch tests.test_cli"
     description: "All conformance tests together"
 
 protected_paths:
@@ -86,43 +146,54 @@ tasks:
       title: "Full RFC conformance"
       goal: true
       statement: "All tests from RFC 6901, RFC 6902, and RFC 7396 pass. The library implements JSON Pointer, JSON Patch, and JSON Merge Patch as specified."
+      checks: [pointer-tests, patch-tests, merge-patch-tests, cli-tests, all-tests]
 
     - id: implement-pointer
       title: "Implement JSON Pointer (RFC 6901)"
-      statement: "Implement JSON Pointer parsing, evaluation, and escaping per RFC 6901. The pointer must handle all the examples in Section 5, proper escaping of ~ and /, and error cases. All tests in tests/test_pointer.py must pass."
-      extra_checks:
-        - id: pointer-only
-          kind: test-suite
-          required: true
-          output: tap
-          command: "python scripts/run_tap.py tests.test_pointer"
+      statement: "Implement jsonpatch_spec/pointer.py per RFC 6901: a Pointer class with .tokens, .resolve(document), and static escape_token/unescape_token, raising PointerError on invalid pointers. All tests in tests/test_pointer.py must pass. Nothing else needs to work for this task."
+      checks: [pointer-tests]
 
-    - id: implement-patch
-      title: "Implement JSON Patch (RFC 6902)"
-      statement: "Implement all six JSON Patch operations (add, remove, replace, move, copy, test) per RFC 6902. Operations must be applied in order, the original document must not be modified, and all error cases from Appendix A must raise PatchError without modifying the document. All tests in tests/test_patch.py must pass."
-      extra_checks:
-        - id: patch-only
-          kind: test-suite
-          required: true
-          output: tap
-          command: "python scripts/run_tap.py tests.test_patch"
+    - id: implement-patch-core
+      title: "Implement the JSON Patch framework (RFC 6902 Section 4)"
+      statement: "Implement apply_patch(document, patch) in jsonpatch_spec/patch.py: validate that the patch is an array of operation objects each with an \"op\" member, dispatch to the six operations (raising PatchError on an unknown op), apply operations in order, and return a new document without modifying the original. An empty patch is a no-op. All tests in tests/test_patch_core.py must pass. The operations themselves may be stubbed for other tasks, but dispatch, validation and ordering must work."
+      checks: [patch-core-tests]
+
+    - id: implement-patch-add
+      title: "Implement the JSON Patch \"add\" operation (RFC 6902 Section 4.1)"
+      statement: "Implement the \"add\" operation in jsonpatch_spec/patch.py per RFC 6902 Section 4.1: add to objects, insert into arrays (including \"-\" for the end and index 0), replace at the root, overwrite existing members, and raise PatchError (leaving the document unchanged) for invalid paths, missing parents, out-of-range indices and a missing \"value\" member. Resolving JSON Pointers may require implementing jsonpatch_spec/pointer.py in your branch. All tests in tests/test_patch_add.py must pass; the other five operations need not work."
+      checks: [patch-add-tests]
+
+    - id: implement-patch-remove
+      title: "Implement the JSON Patch \"remove\" operation (RFC 6902 Section 4.2)"
+      statement: "Implement the \"remove\" operation in jsonpatch_spec/patch.py per RFC 6902 Section 4.2: remove object members and array elements, removing the root yields null, and raise PatchError (leaving the document unchanged) for nonexistent members, nonexistent parents and out-of-range indices. Resolving JSON Pointers may require implementing jsonpatch_spec/pointer.py in your branch. All tests in tests/test_patch_remove.py must pass; the other five operations need not work."
+      checks: [patch-remove-tests]
+
+    - id: implement-patch-replace
+      title: "Implement the JSON Patch \"replace\" operation (RFC 6902 Section 4.3)"
+      statement: "Implement the \"replace\" operation in jsonpatch_spec/patch.py per RFC 6902 Section 4.3: replace object member values, array elements and the whole document, and raise PatchError (leaving the document unchanged) for nonexistent targets and a missing \"value\" member. Resolving JSON Pointers may require implementing jsonpatch_spec/pointer.py in your branch. All tests in tests/test_patch_replace.py must pass; the other five operations need not work."
+      checks: [patch-replace-tests]
+
+    - id: implement-patch-move
+      title: "Implement the JSON Patch \"move\" operation (RFC 6902 Section 4.4)"
+      statement: "Implement the \"move\" operation in jsonpatch_spec/patch.py per RFC 6902 Section 4.4: remove the value at \"from\" and add it at \"path\" (removing first, then adding, on the working copy), and raise PatchError (leaving the document unchanged) for a nonexistent \"from\", a missing \"from\" member, or a failing add. Resolving JSON Pointers may require implementing jsonpatch_spec/pointer.py in your branch. All tests in tests/test_patch_move.py must pass; the other five operations need not work."
+      checks: [patch-move-tests]
+
+    - id: implement-patch-copy
+      title: "Implement the JSON Patch \"copy\" operation (RFC 6902 Section 4.5)"
+      statement: "Implement the \"copy\" operation in jsonpatch_spec/patch.py per RFC 6902 Section 4.5: copy the value at \"from\" to \"path\" (deep copy), and raise PatchError (leaving the document unchanged) for a nonexistent \"from\" or a missing \"from\" member. Resolving JSON Pointers may require implementing jsonpatch_spec/pointer.py in your branch. All tests in tests/test_patch_copy.py must pass; the other five operations need not work."
+      checks: [patch-copy-tests]
+
+    - id: implement-patch-test-op
+      title: "Implement the JSON Patch \"test\" operation (RFC 6902 Section 4.6)"
+      statement: "Implement the \"test\" operation in jsonpatch_spec/patch.py per RFC 6902 Section 4.6: succeed without change when the value at \"path\" equals \"value\" (same JSON type), and raise PatchError (leaving the document unchanged) on mismatch, nonexistent path or a missing \"value\" member. Resolving JSON Pointers may require implementing jsonpatch_spec/pointer.py in your branch. All tests in tests/test_patch_test.py must pass; the other five operations need not work."
+      checks: [patch-test-tests]
 
     - id: implement-merge-patch
       title: "Implement JSON Merge Patch (RFC 7396)"
-      statement: "Implement JSON Merge Patch per RFC 7396. Null values in the patch remove keys, objects are merged recursively, arrays are replaced not merged, and non-object patches replace the target. All tests in tests/test_merge_patch.py must pass."
-      extra_checks:
-        - id: merge-only
-          kind: test-suite
-          required: true
-          output: tap
-          command: "python scripts/run_tap.py tests.test_merge_patch"
+      statement: "Implement merge_patch(target, patch) in jsonpatch_spec/merge_patch.py per RFC 7396: null values in the patch remove keys, objects are merged recursively, arrays are replaced not merged, and a non-object patch replaces the target. The original target must not be modified. All tests in tests/test_merge_patch.py must pass."
+      checks: [merge-patch-tests]
 
     - id: implement-cli
       title: "Implement the CLI tool"
-      statement: "Implement a command-line tool (python -m jsonpatch_spec) that reads a JSON document and a JSON patch file, applies the patch, and prints the result. Support --merge for merge patches, --in-place to write back, and --indent for formatting. Exit with nonzero code on errors. All tests in tests/test_cli.py must pass."
-      extra_checks:
-        - id: cli-only
-          kind: test-suite
-          required: true
-          output: tap
-          command: "python scripts/run_tap.py tests.test_cli"
+      statement: "Implement the command-line tool (python -m jsonpatch_spec [--merge] [--in-place] [--indent N] DOCUMENT PATCH) that reads a JSON document and a JSON Patch (or, with --merge, a JSON Merge Patch), applies it, and prints the result to stdout; --in-place writes the result back to the document. Errors (missing files, invalid JSON, failing patch operations) go to stderr with a nonzero exit code and nothing on stdout. All tests in tests/test_cli.py must pass; you may implement the library pieces your CLI needs in your branch."
+      checks: [cli-tests]

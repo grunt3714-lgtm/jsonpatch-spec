@@ -1,6 +1,7 @@
 """RFC 6902 — JavaScript Object Notation (JSON) Patch.
 
-Not yet implemented. See tests/test_patch.py for the specification.
+Not yet implemented. See tests/test_patch_core.py and tests/test_patch_*.py
+for the specification.
 """
 
 
