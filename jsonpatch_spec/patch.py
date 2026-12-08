@@ -1,12 +1,15 @@
 """RFC 6902 — JavaScript Object Notation (JSON) Patch.
 
 Implements the patch document structure and operation dispatch of RFC 6902
-Section 4, and the six operations of Sections 4.1–4.6. Operations are applied
+Section 4, and the six operations of Sections 4.1–4.6. Path parsing uses the
+JSON Pointer implementation (jsonpatch_spec.pointer). Operations are applied
 to a deep copy of the document, so the original is never modified and a
 failing patch leaves it unchanged.
 """
 
 import copy
+
+from jsonpatch_spec.pointer import Pointer, PointerError
 
 _OPS = ("add", "remove", "replace", "move", "copy", "test")
 
@@ -23,16 +26,16 @@ def apply_patch(document, patch):
     copy. Any structural problem or failing operation raises PatchError.
     """
     if not isinstance(patch, list):
-        raise PatchError("patch must be an array of operation objects")
+        raise PatchError("A JSON Patch must be an array of operations")
     operations = []
     for i, operation in enumerate(patch):
         if not isinstance(operation, dict):
-            raise PatchError("operation %d is not an object" % i)
+            raise PatchError("A patch operation must be an object")
         name = operation.get("op")
         if not isinstance(name, str):
-            raise PatchError("operation %d has no string \"op\" member" % i)
+            raise PatchError("A patch operation must have a string 'op' member")
         if name not in _OPS:
-            raise PatchError("operation %d has unknown op %r" % (i, name))
+            raise PatchError(f"Unknown operation {name!r} in operation {i}")
         operations.append(operation)
 
     result = copy.deepcopy(document)
@@ -43,7 +46,7 @@ def apply_patch(document, patch):
             raise
         except Exception as exc:
             raise PatchError(
-                "operation %d failed: %s" % (i, exc)) from exc
+                f"Operation {i} failed: {exc}") from exc
     return result
 
 
@@ -66,18 +69,13 @@ def _apply_one(document, operation):
 # --- Path handling ---------------------------------------------------------
 
 def _split_pointer(path):
-    """Split a JSON Pointer (RFC 6901) into unescaped reference tokens."""
+    """Parse a JSON Pointer (RFC 6901) into its unescaped reference tokens."""
     if not isinstance(path, str):
-        raise PatchError("path must be a string")
-    if path == "":
-        return []
-    if not path.startswith("/"):
-        raise PatchError("path must be \"\" or start with \"/\": %r" % path)
-    return [_unescape_token(t) for t in path[1:].split("/")]
-
-
-def _unescape_token(token):
-    return token.replace("~1", "/").replace("~0", "~")
+        raise PatchError("A path must be a string")
+    try:
+        return Pointer(path).tokens
+    except PointerError as exc:
+        raise PatchError(str(exc)) from exc
 
 
 def _array_index(container, token, for_insert=False):
@@ -86,15 +84,16 @@ def _array_index(container, token, for_insert=False):
         if for_insert:
             return len(container)
         raise PatchError("\"-\" does not designate an existing element")
-    if not (token.isascii() and token.isdigit()) or \
+    if not token or any(ch not in "0123456789" for ch in token) or \
             (len(token) > 1 and token[0] == "0"):
-        raise PatchError("invalid array index %r" % token)
+        raise PatchError(f"Invalid array index {token!r}")
     index = int(token)
     if for_insert:
         if index > len(container):
-            raise PatchError("array index %d out of range" % index)
+            raise PatchError(f"Array index {index} is out of range")
     elif index >= len(container):
-        raise PatchError("array index %d out of range" % index)
+        raise PatchError(
+            f"Array index {index} is out of range (length {len(container)})")
     return index
 
 
@@ -104,12 +103,12 @@ def _get_parent(document, tokens):
     for token in tokens[:-1]:
         if isinstance(current, dict):
             if token not in current:
-                raise PatchError("parent member %r does not exist" % token)
+                raise PatchError(f"Parent member {token!r} does not exist")
             current = current[token]
         elif isinstance(current, list):
             current = current[_array_index(current, token)]
         else:
-            raise PatchError("path traverses a non-container value")
+            raise PatchError("Path traverses a non-container value")
     return current, tokens[-1]
 
 
@@ -119,21 +118,22 @@ def _get(document, tokens):
     for token in tokens:
         if isinstance(current, dict):
             if token not in current:
-                raise PatchError("member %r does not exist" % token)
+                raise PatchError(f"Member {token!r} does not exist")
             current = current[token]
         elif isinstance(current, list):
             current = current[_array_index(current, token)]
         else:
-            raise PatchError("path traverses a non-container value")
+            raise PatchError("Path traverses a non-container value")
     return current
 
 
 # --- The six operations (RFC 6902 Sections 4.1–4.6) ------------------------
 
 def _op_add(document, operation):
+    """RFC 6902 Section 4.1: add a value at path."""
     tokens = _split_pointer(operation["path"])
     if "value" not in operation:
-        raise PatchError("add operation requires a \"value\" member")
+        raise PatchError("The add operation requires a 'value' member")
     value = copy.deepcopy(operation["value"])
     if not tokens:
         return value
@@ -143,75 +143,81 @@ def _op_add(document, operation):
     elif isinstance(parent, list):
         parent.insert(_array_index(parent, last, for_insert=True), value)
     else:
-        raise PatchError("cannot add into a non-container value")
+        raise PatchError("Cannot add into a non-container value")
     return document
 
 
 def _op_remove(document, operation):
+    """RFC 6902 Section 4.2: remove the value at path."""
     tokens = _split_pointer(operation["path"])
     if not tokens:
+        # Removing the root replaces the document with null.
         return None
     parent, last = _get_parent(document, tokens)
     if isinstance(parent, dict):
         if last not in parent:
-            raise PatchError("member %r does not exist" % last)
+            raise PatchError(f"Member {last!r} does not exist")
         del parent[last]
     elif isinstance(parent, list):
         del parent[_array_index(parent, last)]
     else:
-        raise PatchError("cannot remove from a non-container value")
+        raise PatchError("Cannot remove from a non-container value")
     return document
 
 
 def _op_replace(document, operation):
+    """RFC 6902 Section 4.3: replace the value at path."""
     tokens = _split_pointer(operation["path"])
     if "value" not in operation:
-        raise PatchError("replace operation requires a \"value\" member")
+        raise PatchError("The replace operation requires a 'value' member")
     value = copy.deepcopy(operation["value"])
     if not tokens:
         return value
     parent, last = _get_parent(document, tokens)
     if isinstance(parent, dict):
         if last not in parent:
-            raise PatchError("member %r does not exist" % last)
+            raise PatchError(f"Member {last!r} does not exist")
         parent[last] = value
     elif isinstance(parent, list):
         parent[_array_index(parent, last)] = value
     else:
-        raise PatchError("cannot replace in a non-container value")
+        raise PatchError("Cannot replace in a non-container value")
     return document
 
 
 def _op_move(document, operation):
+    """RFC 6902 Section 4.4: move the value at 'from' to 'path'."""
     tokens = _split_pointer(operation["path"])
     if "from" not in operation:
-        raise PatchError("move operation requires a \"from\" member")
+        raise PatchError("The move operation requires a 'from' member")
     from_tokens = _split_pointer(operation["from"])
     if not from_tokens:
-        raise PatchError("move \"from\" must not be the root")
-    if tokens[:len(from_tokens)] == from_tokens and \
-            len(tokens) > len(from_tokens):
-        raise PatchError("\"from\" must not be a proper prefix of \"path\"")
+        raise PatchError("The move 'from' location must not be the root")
+    if len(tokens) > len(from_tokens) and \
+            tokens[:len(from_tokens)] == from_tokens:
+        raise PatchError("'from' must not be a proper prefix of 'path'")
     value = _get(document, from_tokens)
-    document = _op_remove(document, from_tokens)
-    return _op_add(document, operation | {"value": value, "path": operation["path"]})
+    document = _op_remove(document, {"path": operation["from"]})
+    return _op_add(document, {"path": operation["path"], "value": value})
 
 
 def _op_copy(document, operation):
+    """RFC 6902 Section 4.5: copy the value at 'from' to 'path'."""
     if "from" not in operation:
-        raise PatchError("copy operation requires a \"from\" member")
+        raise PatchError("The copy operation requires a 'from' member")
     from_tokens = _split_pointer(operation["from"])
     value = copy.deepcopy(_get(document, from_tokens))
-    return _op_add(document, operation | {"value": value})
+    return _op_add(document, {"path": operation["path"], "value": value})
 
 
 def _op_test(document, operation):
+    """RFC 6902 Section 4.6: succeed iff the value at path equals value."""
     tokens = _split_pointer(operation["path"])
     if "value" not in operation:
-        raise PatchError("test operation requires a \"value\" member")
+        raise PatchError("The test operation requires a 'value' member")
     actual = _get(document, tokens)
     if not _json_equal(actual, operation["value"]):
-        raise PatchError("test operation failed: values differ")
+        raise PatchError("The test operation failed: values differ")
     return document
 
 
