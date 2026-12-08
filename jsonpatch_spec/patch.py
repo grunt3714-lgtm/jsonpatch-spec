@@ -1,8 +1,9 @@
 """RFC 6902 — JavaScript Object Notation (JSON) Patch.
 
 The tests in tests/test_patch_core.py and tests/test_patch_*.py are the
-specification. This branch implements the framework and the "add",
-"remove" and "replace" operations; the other operations raise PatchError.
+specification. This branch implements the framework, the "add",
+"remove", "test" and "replace" operations; the other operations raise
+PatchError.
 """
 import copy
 
@@ -50,6 +51,11 @@ def apply_patch(document, patch):
                 holder[0] = None
             else:
                 _remove(result, path)
+        elif op == "test":
+            if "value" not in operation:
+                raise PatchError(
+                    "A 'test' operation must have a 'value' member")
+            _test(result, path, operation["value"])
         elif op == "replace":
             if "value" not in operation:
                 raise PatchError("A 'replace' operation must have a 'value' member")
@@ -138,6 +144,48 @@ def _insert_position(token, length, path):
             f"(length {length})"
         )
     return index
+
+
+def _test(document, path, value):
+    """RFC 6902 Section 4.6: the value at *path* must equal *value*.
+
+    The comparison is JSON equality: the values must have the same JSON
+    type (a boolean is not a number, a number is not a string) and equal
+    content.  Raises PatchError when the path does not exist or the value
+    differs; the document is never modified.
+    """
+    try:
+        actual = Pointer(path).resolve(document)
+    except PointerError as exc:
+        raise PatchError(f"Cannot test at {path!r}: {exc}") from exc
+    if not _json_equal(actual, value):
+        raise PatchError(
+            f"Test failed at {path!r}: {actual!r} does not equal {value!r}")
+
+
+def _json_equal(a, b):
+    """Return True if *a* and *b* are equal as JSON values.
+
+    JSON types are distinct: booleans are not numbers (Python's
+    ``True == 1`` must not leak in), numbers are not strings, and
+    null equals only null.  Numbers compare numerically, so 1 equals
+    1.0.  Objects and arrays compare recursively.
+    """
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a is b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return a == b
+    if isinstance(a, str) and isinstance(b, str):
+        return a == b
+    if a is None or b is None:
+        return a is None and b is None
+    if isinstance(a, dict) and isinstance(b, dict):
+        return (a.keys() == b.keys()
+                and all(_json_equal(a[key], b[key]) for key in a))
+    if isinstance(a, list) and isinstance(b, list):
+        return (len(a) == len(b)
+                and all(_json_equal(x, y) for x, y in zip(a, b)))
+    return False
 
 
 def _remove(document, path):
