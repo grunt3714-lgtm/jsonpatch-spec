@@ -1,8 +1,8 @@
 """RFC 6902 — JavaScript Object Notation (JSON) Patch.
 
 The tests in tests/test_patch_core.py and tests/test_patch_*.py are the
-specification. This branch implements the framework, the "remove" and
-the "replace" operations; the other operations raise PatchError.
+specification. This branch implements the framework and the "add",
+"remove" and "replace" operations; the other operations raise PatchError.
 """
 import copy
 
@@ -26,6 +26,9 @@ def apply_patch(document, patch):
     # Work on a deep copy so the original is never modified, whether the
     # patch succeeds or fails partway through.
     result = copy.deepcopy(document)
+    # One-element holder so an "add" at the root (path "") can replace the
+    # whole document.
+    holder = [result]
     for operation in patch:
         if not isinstance(operation, dict):
             raise PatchError("A patch operation must be an object")
@@ -37,10 +40,14 @@ def apply_patch(document, patch):
         path = operation.get("path")
         if not isinstance(path, str):
             raise PatchError("A patch operation must have a string 'path'")
-        if op == "remove":
+        if op == "add":
+            if "value" not in operation:
+                raise PatchError("An 'add' operation must have a 'value' member")
+            holder[0] = _add(holder[0], operation["value"], path)
+        elif op == "remove":
             if path == "":
                 # Removing the root replaces the document with null.
-                result = None
+                holder[0] = None
             else:
                 _remove(result, path)
         elif op == "replace":
@@ -48,12 +55,89 @@ def apply_patch(document, patch):
                 raise PatchError("A 'replace' operation must have a 'value' member")
             if path == "":
                 # Replacing the root replaces the whole document.
-                result = copy.deepcopy(operation["value"])
+                holder[0] = copy.deepcopy(operation["value"])
             else:
-                _replace(result, path, operation["value"])
+                _replace(holder[0], path, operation["value"])
         else:
             raise PatchError(f"Unsupported operation {op!r} in this branch")
-    return result
+    return holder[0]
+
+
+def _add(container, value, path):
+    """RFC 6902 Section 4.1: add *value* into *container* and return it.
+
+    *container* is the working document (possibly already replaced by an
+    earlier root add). *position_token* is the last, unescaped reference
+    token; the parent is resolved through the tokens before it by walking
+    containers in place. Objects get a member added or overwritten, arrays
+    get an element inserted ("-" appends), and any invalid path, missing
+    parent or out-of-range index raises PatchError.
+    """
+    try:
+        tokens = Pointer(path).tokens
+    except PointerError as exc:
+        raise PatchError(f"Invalid path {path!r}: {exc}") from exc
+    if not tokens:
+        # Adding to the root replaces the whole document.
+        return value
+    return _add_at_token(container, tokens, value, path)
+
+
+def _add_at_token(container, tokens, value, path):
+    """Insert *value* at *tokens* inside *container*; returns the container.
+
+    *tokens* is a non-empty list of unescaped reference tokens.
+    """
+    token = tokens[0]
+    rest = tokens[1:]
+    if isinstance(container, dict):
+        if not rest:
+            # Adding to an existing member overwrites its value.
+            container[token] = value
+            return container
+        if token not in container:
+            raise PatchError(f"No member {token!r} in the path {path!r}")
+        child = container[token]
+        if not isinstance(child, (dict, list)):
+            raise PatchError(f"Cannot add into a scalar value at {path!r}")
+        container[token] = _add_at_token(child, rest, value, path)
+        return container
+    if isinstance(container, list):
+        if token == "-":
+            if rest:
+                raise PatchError(
+                    f"Cannot traverse past '-' in the path {path!r}")
+            container.append(value)
+            return container
+        position = _insert_position(token, len(container), path)
+        if not rest:
+            container.insert(position, value)
+            return container
+        child = container[position]
+        if not isinstance(child, (dict, list)):
+            raise PatchError(f"Cannot add into a scalar value at {path!r}")
+        container[position] = _add_at_token(child, rest, value, path)
+        return container
+    raise PatchError(f"Cannot add to a scalar value at {path!r}")
+
+
+def _insert_position(token, length, path):
+    """Validate an array insertion index for "add" (RFC 6902 Section 4.1).
+
+    Returns the integer index; it may equal *length* (append) but not
+    exceed it. "-" is handled by the caller and must not reach here.
+    """
+    if not token or any(ch not in "0123456789" for ch in token):
+        raise PatchError(f"Invalid array index {token!r} in the path {path!r}")
+    if len(token) > 1 and token[0] == "0":
+        raise PatchError(f"Array index {token!r} has a leading zero")
+    index = int(token)
+    if index > length:
+        raise PatchError(
+            f"Array index {index} is out of range in the path {path!r} "
+            f"(length {length})"
+        )
+    return index
 
 
 def _remove(document, path):
