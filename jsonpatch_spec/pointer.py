@@ -1,7 +1,9 @@
 """RFC 6901 — JavaScript Object Notation (JSON) Pointer.
 
-See tests/test_pointer.py for the specification.
+The tests in tests/test_pointer.py are the specification.
 """
+
+_ARRAY_INDEX_DIGITS = "0123456789"
 
 
 class PointerError(Exception):
@@ -9,103 +11,95 @@ class PointerError(Exception):
     pass
 
 
-def _is_ascii_decimal(token):
-    """True if ``token`` is a non-empty run of ASCII decimal digits."""
-    return bool(token) and all(c in "0123456789" for c in token)
-
-
 class Pointer:
-    """A JSON Pointer as defined in RFC 6901.
-
-    The empty string points at the whole document; otherwise the pointer
-    is a sequence of ``/``-separated reference tokens, each unescaped
-    with ``~1`` -> ``/`` and ``~0`` -> ``~`` (in that order).
-    """
+    """A JSON Pointer as defined in RFC 6901."""
 
     def __init__(self, pointer_string):
         if not isinstance(pointer_string, str):
             raise PointerError("JSON Pointer must be a string")
         if pointer_string == "":
-            self._tokens = []
-        elif pointer_string.startswith("/"):
-            self._tokens = []
-            for raw in pointer_string[1:].split("/"):
-                self._check_escapes(raw)
-                self._tokens.append(self.unescape_token(raw))
-        else:
+            tokens = []
+        elif not pointer_string.startswith("/"):
             raise PointerError(
-                f"invalid JSON Pointer: {pointer_string!r} "
-                "(must be empty or start with '/')"
+                "A non-empty JSON Pointer must start with '/'"
             )
+        else:
+            tokens = [
+                self.unescape_token(token)
+                for token in pointer_string[1:].split("/")
+            ]
+        self._tokens = tokens
 
     @property
     def tokens(self):
-        """The unescaped reference tokens (empty list for the whole document)."""
+        """The unescaped reference tokens of this pointer."""
         return list(self._tokens)
 
     def resolve(self, document):
-        """Resolve this pointer against ``document``.
+        """Return the value in *document* this pointer references.
 
-        Returns the referenced value. Raises PointerError if the pointer
-        does not resolve (missing member, bad or out-of-range array index).
+        Raises PointerError if the pointer cannot be resolved.
         """
-        current = document
+        value = document
         for token in self._tokens:
-            current = self._resolve_token(current, token)
-        return current
+            value = self._resolve_token(value, token)
+        return value
 
     @staticmethod
-    def _check_escapes(raw):
-        """RFC 6901 Section 3: ~0 and ~1 are the only valid escapes."""
-        i = 0
-        while True:
-            i = raw.find("~", i)
-            if i == -1:
-                return
-            if raw[i + 1:i + 2] not in ("0", "1"):
-                raise PointerError(
-                    f"invalid escape in reference token {raw!r}: "
-                    "'~' must be followed by '0' or '1'"
-                )
-            i += 2
-
-    @staticmethod
-    def _resolve_token(container, token):
-        if isinstance(container, dict):
-            if token in container:
-                return container[token]
-            raise PointerError(f"object has no member {token!r}")
-        if isinstance(container, list):
-            index = Pointer._array_index(token, len(container))
-            return container[index]
-        raise PointerError(f"cannot apply reference token {token!r} to a scalar")
+    def _resolve_token(value, token):
+        if isinstance(value, dict):
+            if token in value:
+                return value[token]
+            raise PointerError(f"Object has no member {token!r}")
+        if isinstance(value, list):
+            index = Pointer._array_index(token, len(value))
+            return value[index]
+        raise PointerError(f"Cannot reference {token!r} in a scalar value")
 
     @staticmethod
     def _array_index(token, length):
-        # RFC 6901 Section 4: array indices are non-negative decimals
-        # without leading zeros; "-" never identifies an element.
-        if not _is_ascii_decimal(token) or (len(token) > 1 and token[0] == "0"):
-            raise PointerError(f"invalid array index token {token!r}")
+        """Convert an array reference token to an index, validating it."""
+        if not token or any(ch not in _ARRAY_INDEX_DIGITS for ch in token):
+            raise PointerError(f"Invalid array index {token!r}")
+        if len(token) > 1 and token[0] == "0":
+            raise PointerError(f"Array index {token!r} has a leading zero")
         index = int(token)
         if index >= length:
             raise PointerError(
-                f"array index {index} out of range (length {length})"
+                f"Array index {index} is out of range (length {length})"
             )
         return index
 
+    def __str__(self):
+        if not self._tokens:
+            return ""
+        return "/" + "/".join(self.escape_token(token) for token in self._tokens)
+
+    def __repr__(self):
+        return f"Pointer({str(self)!r})"
+
     @staticmethod
     def escape_token(token):
-        """Escape a single reference token (RFC 6901 Section 3)."""
-        if not isinstance(token, str):
-            raise PointerError("reference token must be a string")
+        """Escape '~' as '~0' and '/' as '~1' (RFC 6901 Section 3)."""
         return token.replace("~", "~0").replace("/", "~1")
 
     @staticmethod
     def unescape_token(token):
-        """Unescape a single reference token (RFC 6901 Section 4).
+        """Unescape '~1' as '/' and '~0' as '~' (RFC 6901 Section 4).
 
-        ``~1`` is decoded before ``~0`` so that ``~01`` unescapes to ``~1``.
+        The order matters: '~1' is replaced before '~0' so that a literal
+        '~1' (escaped as '~01') unescapes to '~1', not '/'.
         """
-        if not isinstance(token, str):
-            raise PointerError("reference token must be a string")
+        if "~" in token:
+            # Validate that '~' is always followed by '0' or '1'.
+            i = 0
+            while True:
+                i = token.find("~", i)
+                if i == -1:
+                    break
+                if i + 1 >= len(token) or token[i + 1] not in "01":
+                    raise PointerError(
+                        f"Invalid escape in reference token {token!r}"
+                    )
+                i += 2
         return token.replace("~1", "/").replace("~0", "~")
