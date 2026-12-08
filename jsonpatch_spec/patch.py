@@ -2,8 +2,8 @@
 
 The tests in tests/test_patch_core.py and tests/test_patch_*.py are the
 specification. This branch implements the framework, the "add",
-"remove", "replace" and "test" operations; the other operations raise
-PatchError.
+"remove", "replace", "move" and "test" operations; the other operations
+raise PatchError.
 """
 import copy
 
@@ -60,6 +60,8 @@ def apply_patch(document, patch):
                 holder[0] = operation["value"]
             else:
                 _replace(holder[0], operation["value"], path)
+        elif op == "move":
+            holder[0] = _move(holder[0], operation)
         elif op == "test":
             if "value" not in operation:
                 raise PatchError(
@@ -267,3 +269,57 @@ def _child(container, token, path):
         except PointerError as exc:
             raise PatchError(f"Invalid array index in path {path!r}: {exc}") from exc
     raise PatchError(f"Cannot traverse into a scalar value at {path!r}")
+
+
+def _move(document, operation):
+    """RFC 6902 Section 4.4: the "move" operation.
+
+    Removes the value at "from" and adds it at "path" (remove first, then
+    add), and returns the new document. Raises PatchError for a missing or
+    non-string "from" member, a "from" location that does not exist, a
+    "from" location that is a proper prefix of "path", or an add that
+    fails.
+    """
+    if "from" not in operation:
+        raise PatchError("A 'move' operation must have a 'from' member")
+    from_path = operation["from"]
+    if not isinstance(from_path, str):
+        raise PatchError("A 'move' operation must have a string 'from'")
+    try:
+        from_tokens = Pointer(from_path).tokens
+        path_tokens = Pointer(operation["path"]).tokens
+    except PointerError as exc:
+        raise PatchError(f"Invalid path in 'move': {exc}") from exc
+
+    # "The 'from' location MUST NOT be a proper prefix of the 'path'
+    # location; it is not possible to move a value into its own child."
+    if len(path_tokens) > len(from_tokens) and \
+            path_tokens[:len(from_tokens)] == from_tokens:
+        raise PatchError(
+            f"Cannot move {from_path!r} into its own child {operation['path']!r}")
+
+    if not from_tokens:
+        # Removing the root yields null, and nothing can be added to it.
+        raise PatchError("Cannot move from the document root")
+
+    # Remove the value at "from" (on the working copy).
+    parent = document
+    for token in from_tokens[:-1]:
+        parent = _child(parent, token, from_path)
+    last = from_tokens[-1]
+    if isinstance(parent, dict):
+        if last not in parent:
+            raise PatchError(f"No member {last!r} to move at {from_path!r}")
+        value = parent[last]
+        del parent[last]
+    elif isinstance(parent, list):
+        try:
+            index = Pointer._array_index(last, len(parent))
+        except PointerError as exc:
+            raise PatchError(f"Cannot move at {from_path!r}: {exc}") from exc
+        value = parent.pop(index)
+    else:
+        raise PatchError(f"Cannot move from a scalar value at {from_path!r}")
+
+    # Add it at "path".
+    return _add(document, value, operation["path"])
